@@ -94,6 +94,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument('--quality-threshold', type=int, default=DEFAULT_QUALITY_THRESHOLD)
     p.add_argument('--pre-reduce', type=int, default=None)
     p.add_argument('--color-tolerance', type=int, default=0)
+    p.add_argument('--fullsize', action='store_true',
+                   help='Set OCT_FLAG_FULLSIZE on all palettes so sprites render '
+                        '1:1 (disables the default 2x zoom). Use when art is '
+                        'authored at its intended on-screen pixel size.')
     p.add_argument('--export', action='store_true')
     p.add_argument('--art-dir', default='.')
     p.add_argument('--assets', default=None)
@@ -178,7 +182,8 @@ def _phase_palette(args: argparse.Namespace, files: list[Path]
                 quality_threshold=args.quality_threshold,
             )
             pal_out = os.path.join(args.output_dir, DEFAULT_PALETTE_FILENAME)
-            save_palette_png(auto_colors, pal_out, has_alpha=True)
+            save_palette_png(auto_colors, pal_out, has_alpha=True,
+                             fullsize=args.fullsize)
             palettes = {1: auto_pal}
             sprite_assignments = {
                 f.stem: (1, auto_pal, auto_sym)
@@ -198,7 +203,7 @@ def _phase_palette(args: argparse.Namespace, files: list[Path]
             )
             pal_out = os.path.join(args.output_dir, DEFAULT_PALETTE_FILENAME)
             save_palette_png([colors for colors, _ in all_palette_data],
-                             pal_out, has_alpha=True)
+                             pal_out, has_alpha=True, fullsize=args.fullsize)
             palettes = {
                 i + 1: EncoderPalette(colors, has_alpha=True)
                 for i, (colors, _sym) in enumerate(all_palette_data)

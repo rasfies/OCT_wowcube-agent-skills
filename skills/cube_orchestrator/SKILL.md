@@ -7,9 +7,12 @@ description: >-
   ALSO the entry point for modding an existing, already-working game — when the
   user wants to change, tweak, reskin, or extend one ("замодить", "swap this
   sprite", "change the speed", "add a level"); it detects build-from-scratch vs
-  modding and routes accordingly. The master controller for the whole pipeline:
-  it routes through design, prompts, assets, and implementation, and manages
-  every sub-skill and subagent.
+  modding and routes accordingly. ALSO the entry point for the video app — when
+  the user wants to slice a video into frames or build the video player from a
+  video ("нарезать видео", "нарежь видео на кадры", "собери видео для куба",
+  "video to frames"); it routes to cube_video-builder. The master controller
+  for the whole pipeline: it routes through design, prompts, assets, and
+  implementation, and manages every sub-skill and subagent.
 ---
 
 # WowCube Cube Orchestrator
@@ -20,10 +23,13 @@ The orchestrator is the **single master controller** for all WowCube game work. 
 
 ## Mode Detection (do this FIRST on every entry — before Stage Detection)
 
-Before routing into the pipeline, decide which of two modes the request is in. Run this on every entry, including resumption:
+Before routing into the pipeline, decide which of three modes the request is in. Run this on every entry, including resumption:
 
 - **Build mode** — create a game (from scratch or resume a partially-built one). This is the five-stage pipeline below; route via **Stage Detection & Routing**.
 - **Mod mode** — change an existing, already-working game. Route to **Mod Mode Workflow** (near the end of this skill).
+- **Video mode** — slice a video into frames and/or (re)build the `app_video` player from a video. Route to **Video Mode Workflow** (near the end of this skill).
+
+**Choose Video mode when the request is about video-for-the-cube:** "нарезать видео", "нарежь видео на кадры", "video to frames", "собери видео для куба / видео-аппку", or the user hands over a video file for `app_video`. This is NOT game design — no GDD, no prompts, no Stage 1–4; the whole job is the `cube_video-builder` skill.
 
 **Choose Mod mode when a signal OR the heuristic points to it:**
 - **Signal in the prompt:** the user asks to *change / tweak / add to / fix / reskin* an existing game ("замодить", "поменяй спрайт", "доработай готовую игру", "add a level to `<game>`"), or names a specific already-built game/folder.
@@ -678,6 +684,35 @@ Then run the per-change checkpoint just like the Stage 4 per-prompt checkpoint: 
 ### M6 — Repackage for the device
 
 A mod isn't done until the cube package is rebuilt. Run **Stage 5** (`wowcube-boilerplate` → `build_device.ps1` / `build_device.sh`) so `app_<game>/app_<game>.oct` re-embeds the ARM code — mandatory for the same reason as in Build mode: the simulator rewrites the `.oct` as asset-only on every launch, so the device build must be the last action. Then checkpoint with the absolute `.oct` path.
+
+## Video Mode Workflow
+
+Reached when **Mode Detection** selects Video mode. The orchestrator invokes the
+**`cube_video-builder` skill via the Skill tool** and lets it run the whole
+pipeline; it adds no agents of its own. The contract is fixed (20 fps, 121×121
+quadrants, reference structure `frames_quad_20fps_121_<name>/`, target always
+`app_video/`) — **only the frame count varies** with the video length, and the
+skill patches it into the source itself.
+
+The orchestrator's responsibilities here:
+
+1. **Locate the input video** (ask the user for the path if not given).
+2. **Invoke `cube_video-builder`** — it slices, converts to `art/exported/`,
+   patches `app_video_demo.h`, and packs assets + `_ids.h` via `pack.py`.
+3. **⏸ Checkpoint after assets** (mandatory): present frame count, frames
+   folder, packed counts; wait for explicit approval.
+4. On approval the skill continues: **simulator rebuild — MANDATORY, performed
+   by the agent itself** (the sim binary bakes in the frame count/ids, so the
+   old `bin/app_video.exe` is broken after every re-slice; only *launching* it
+   for a visual check is optional), and then the **device build**
+   (`build_device.ps1` / `build_device.sh`) — mandatory and LAST, same rule as
+   Stage 5: a sim launch rewrites the `.oct` as asset-only, so never run the
+   sim after the device build.
+5. **⏸ Final checkpoint**: report the absolute path to the verified
+   `app_video/app_video.oct`.
+
+If the user only wants frames (no build), pass `--slice-only` and stop after
+the frames checkpoint.
 
 ## Configuration
 

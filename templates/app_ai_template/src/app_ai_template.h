@@ -44,6 +44,51 @@
 // -----------------------------------------------------
 
 
+// --- SCREENS, SEAMS & POSITIONING (READ BEFORE PLACING ANY SPRITE) ---
+// The cube = 6 faces (planes); each face = 2x2 = 4 quads; each quad is ONE
+// physical 240x240 display (24 displays total). A face's coordinate origin
+// (0,0) is the seam-cross at the face centre; +X = right, +Y = up; the face
+// spans -240..+240 on each axis.
+//
+// QUAD CENTRE. A quad's GEOMETRIC centre is (+-120, +-120). But the physical
+// screens are separated by a GAP (18px bezel), so the VISUAL centre of a
+// screen is one GAP further out, at (+-138, +-138) = +-(120 + GAP). The local
+// quad id q = 0..3 and the engine sign tables XSIGN = {+1,-1,-1,+1},
+// YSIGN = {+1,+1,-1,-1} (declared in oct_shared.h - NEVER redeclare) give the
+// corner: q0 = top-right, q1 = top-left, q2 = bottom-left, q3 = bottom-right
+// (see OCT_TM_quad).
+//
+// TWO PLACEMENT APIS - THEY DISAGREE ON GAP:
+//  * OCT_add(layer,twist,plane,x,y,...)  -> pass the GEOMETRIC centre +-120.
+//    The engine AUTO-ADDS the GAP push (+-18 toward the quad's outer corner);
+//    OCT_add(120,120) lands the anchor at the visual centre (138,138). Do NOT
+//    pre-add GAP here or you double it.
+//  * OCT_TM_set / OCT_TM_move / OCT_TM_walk -> raw scene coords, NO auto push.
+//    To centre on a screen add GAP yourself:
+//        tm.X = (120 + GAP) * XSIGN[q];  tm.Y = (120 + GAP) * YSIGN[q];
+//    Mixing them (OCT_add at 120, then OCT_TM_set to 120) drifts by GAP = 18px.
+//
+// SPRITE SIZE & PIVOT (an ASSET property baked at pack time - placement is only
+// correct if the art was authored & packed correctly):
+//  * FULLSIZE: sprites render at 2x zoom UNLESS the palette has OCT_FLAG_FULLSIZE
+//    (pack.py --fullsize). Author art at its intended on-screen px size and pack
+//    --fullsize for 1:1, else a 240px plate fills the whole FACE, not one quad.
+//  * PIVOT = the sprite's anchor, measured from its top-left corner:
+//      - Quad-filling sprites placed by OCT_add use a CORNER pivot (W-0.5,H-0.5):
+//        the per-quad 90-degree rotation + the GAP push then land them centred.
+//      - Sprites moved by OCT_TM_set use a CENTRE pivot (W/2,H/2) so the anchor
+//        is the sprite's middle.
+//    The packer computes these from width/height automatically (LEGACY mode).
+//    GOTCHA: if you RESIZE a sprite PNG and repack, header-reuse keeps the OLD
+//    pivot -> a silent offset (a 220px sprite shrunk to 160px kept pivot 219.5
+//    instead of 159.5 = ~60px shift). Delete the stale art/packed/<name>.png +
+//    .raw (or pack --no-reuse-headers) so the pivot recomputes for the new size.
+//  * Art meant to FILL a quad = 240px; art meant to sit clearly INSIDE it (a
+//    selection frame, badge) <= ~180px, or its edges bleed across the seam onto
+//    the 4 neighbouring screens.
+// ---------------------------------------------------------------------
+
+
 ////////////////////////////////
 //          OBJECTS           //
 ////////////////////////////////

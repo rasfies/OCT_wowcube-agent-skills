@@ -30,6 +30,8 @@ A knowledge base and skill set for LLM-powered coding agents (Kilo Code, Claude 
 | `skills/cube_game-designer/SKILL.md` | Stage 1 component — transforms a user's game idea into a structured design document (GDD) |
 | `skills/technical_prompter/SKILL.md` | Stage 2 component — converts a GDD into step-by-step implementation prompts plus the asset manifest |
 | `skills/cube_asset-builder/SKILL.md` | Stage 3 component — turns the asset manifest into packed sprites/sounds and `_ids.h` |
+| `skills/cube_video-builder/SKILL.md` | Video mode component — slices a video into the reference quad-frame layout and rebuilds `app_video` end-to-end to a verified `.oct` |
+| `scripts/video_to_app.py` | Deterministic video pipeline: slice (20 fps, 121×121 quads) → `art/exported/` → patch frame count in source → pack |
 | `templates/app_ai_template.h` | Annotated OctaviOS API reference — the authoritative guide for all WowCube C/C++ code |
 | `templates/app_ai_template_ids.h` | Asset ID header (BMP enum pattern) |
 | `src/app_structure_example.h` | Clean project skeleton for new games |
@@ -47,6 +49,8 @@ The entry point and master controller of the entire pipeline. On every entry it 
 3. Prompts/manifest but no packed assets → drives **Stage 3** (`cube_asset-builder`)
 4. All inputs present, prompts unimplemented → runs **Stage 4**: deploys coder, verifier, and fixer subagents for each prompt
 5. All prompts implemented, no verified device `.oct` → drives **Stage 5** (`wowcube-boilerplate`): builds and verifies the cube-loadable package
+
+Before stage detection it runs **mode detection**: Build mode (the pipeline above), Mod mode (minimal changes to a working game), or **Video mode** — "нарезать видео на кадры" / "собери видео для куба" routes straight to `cube_video-builder`, which slices the video into `frames_quad_20fps_121_<name>/` (exact reference structure and naming — critical for the build), rebuilds `app_video`'s assets, patches the frame count in the source, and runs the device build to a verified `app_video.oct`.
 
 Stages 1–3 and Stage 5 run in the main context via the Skill tool; Stage 4 dispatches subagents via the Agent tool. All inter-agent communication uses JSON. Pipeline parallelism where safe (prepare next task while verifying current). Scores below 90 trigger automatic rework (up to 5 attempts). Context accumulates in `context/<game>_context.json`. The orchestrator checkpoints with the user at every stage boundary and after every prompt.
 

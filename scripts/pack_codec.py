@@ -38,7 +38,8 @@ from config import (
     A_MAX, ALPHA5_MASK, ALPHA5_SHIFT,
     B_MAX, BYTES_PER_RGBA,
     DEFAULT_OFFSET_BITNESS, DEFAULT_QUALITY_THRESHOLD, G_MAX,
-    HDR_OFF_COMPRESSION, HDR_OFF_NUM_PIXELS, HDR_OFF_PIDX, HDR_OFF_WIDTH,
+    HDR_OFF_COMPRESSION, HDR_OFF_NUM_PIXELS, HDR_OFF_PIDX,
+    HDR_OFF_PIVOT_X, HDR_OFF_PIVOT_Y, HDR_OFF_WIDTH,
     HEADER_SIZE, MEDIAN_CUT_CHANNEL_WEIGHTS,
     PACKED_COLOR_MASK, PAL_DESCRIPTOR_SIZE, PAL_MAX_PALETTES,
     PAL_MAX_TOTAL_COLORS, PAL_TRANSPARENT_IDX, PALETTE_SIZES_TRIED,
@@ -705,6 +706,7 @@ def save_palette_png(
                         | list[list[tuple[int, int, int, int]]],
     output_path: str,
     has_alpha: bool = True,
+    fullsize: bool = False,
 ) -> None:
     """Serialise one or more palettes into the WowCube pal.png container."""
     # Normalise to list-of-lists
@@ -715,6 +717,8 @@ def save_palette_png(
 
     num_palettes = len(palette_list)
     flags = int(SpriteFlag.ALPHA) if has_alpha else 0
+    if fullsize:
+        flags |= int(SpriteFlag.FULLSIZE)
 
     data = bytearray()
     data.extend(struct.pack('<I', num_palettes))
@@ -975,6 +979,32 @@ def pack_sprite(
         old_w, old_h = struct.unpack_from('<hh', header, HDR_OFF_WIDTH)
         if old_w != w or old_h != h:
             struct.pack_into('<hh', header, HDR_OFF_WIDTH, w, h)
+            # A reused header still carries the OLD pivot. If the sprite was
+            # resized on disk (e.g. a 220px sprite shrunk to 160px), the stored
+            # pivot now points at the old geometry — a silent placement offset
+            # (the twistbot cursor/read-head 60px shift bug: corner pivot 219.5
+            # kept on a 160px sprite instead of 159.5). Auto-correct it when the
+            # stored pivot is the auto-computed default for the OLD size; warn if
+            # it looks hand-tuned so the caller repacks with an explicit pivot or
+            # --no-reuse-headers.
+            stored_px = struct.unpack_from('<f', header, HDR_OFF_PIVOT_X)[0]
+            stored_py = struct.unpack_from('<f', header, HDR_OFF_PIVOT_Y)[0]
+            try:
+                old_dpx, old_dpy = compute_default_pivot(old_w, old_h,
+                                                         atlas_x, atlas_y)
+                new_dpx, new_dpy = compute_default_pivot(w, h, atlas_x, atlas_y)
+            except ValueError:
+                old_dpx = None  # ATLAS mode w/o atlas coords: cannot recompute
+            if old_dpx is not None and abs(stored_px - old_dpx) < 0.51 \
+                    and abs(stored_py - old_dpy) < 0.51:
+                struct.pack_into('<ff', header, HDR_OFF_PIVOT_X,
+                                 new_dpx, new_dpy)
+            elif pivot_x is None and pivot_y is None:
+                print(f"  [WARN] {Path(exported_png_path).name}: reused "
+                      f"pivot ({stored_px:.1f},{stored_py:.1f}) looks hand-tuned "
+                      f"but sprite resized {old_w}x{old_h}->{w}x{h}; pivot NOT "
+                      f"auto-corrected. Pass an explicit pivot or "
+                      f"--no-reuse-headers if it should move.")
 
         compression = struct.unpack_from('<I', header, HDR_OFF_COMPRESSION)[0]
         symbol_bitness = compression & 0xFF
