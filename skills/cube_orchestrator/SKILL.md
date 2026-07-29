@@ -135,6 +135,24 @@ is far more expensive to untangle than one caught before any code is written.
   Agents NEVER create sprite or sound files and NEVER edit `_ids.h`.
 - Code agents work only with `app_<game>/src/app_<game>.h` — they reference existing `BMP_<name>` constants from the ids file and `"<name>.wav"` string literals from `plans/<game>_assets.json`. They do NOT create new asset names.
 
+## Delegation, effort & output length
+
+Tuning for current Claude models (Opus 5 and later), which delegate readily, verify themselves without being told, and write longer by default. These rules keep the pipeline's rigor while cutting waste.
+
+**When to spawn a subagent.** Delegate only for work that is genuinely independent and sizeable — a coder implementing a prompt, the single verifier, a fixer, the asset-consistency reviewer, or a wide multi-file investigation. Do NOT delegate what the orchestrator can finish in a handful of tool calls (reading a plan file, checking whether an artifact exists, running a build, grepping for a symbol). **Never spawn an agent to verify or double-check another agent's verification** — one verifier per prompt is the cap. If one agent can do the job, use one rather than several.
+
+**Per-prompt agent budget (Stage 4).** Normal cycle = **1 coder + 1 verifier**. A failed verification adds **1 fixer** (then re-verify with 1 agent). If a cycle is heading past ~4 agents, stop and reassess the prompt's scope instead of adding more agents.
+
+**Effort per role.** Where the harness exposes an effort control, match it to the work: **coder = high (xhigh for large structural prompts)**, **verifier / reviewer / fixer = low or medium**. Higher effort on verification does not improve defect detection here — the orchestrator's own build + trace run is what catches real bugs.
+
+**Do not add redundant verification instructions.** Current models already re-check their own work. Do not tell an agent to "double-check", "re-verify before responding", or "add a final verification step" — that compounds with behavior they already have and burns tokens for no gain. The orchestrator's build/trace run and the single verifier are the entire quality gate.
+
+**Ask for complete findings, then filter.** When prompting the verifier or reviewer, ask it to report **everything** it finds and let the orchestrator triage by severity. Do NOT write "only report high-severity issues", "be conservative", or "only flag it if you're sure" — current models follow such instructions literally and under-report real defects.
+
+**Scope discipline.** Coder agents deliver exactly the prompt's scope: no unrequested refactors, no extra features, no "while I was in there" changes. If an agent believes the prompt is mistaken or a better approach exists, it should say so in one sentence and still implement what was asked. The orchestrator surfaces that note to the user at the checkpoint.
+
+**Output length.** Agent responses are machine-read JSON — no prose outside the JSON, no restating the code. Written deliverables (GDD, prompts file, summaries) should cover the substance without padding: no filler sections, redundant summaries, or boilerplate. Match length to what the task needs.
+
 ## Architecture
 
 All game code lives in a single file (`app_<game>/src/app_<game>.h`). This means:
@@ -238,42 +256,34 @@ All data between orchestrator and agents is JSON.
 }
 ```
 
-### Requirements Verifier Response JSON (requirements agent → orchestrator)
+### Verifier Response JSON (verifier agent → orchestrator)
+
+ONE agent scores both dimensions in a single run and returns both blocks. Both `requirements.total` and `template.total` must be >= 90 to pass.
 
 ```json
 {
-  "agent": "requirements",
+  "agent": "verifier",
   "prompt": N,
-  "scores": {
-    "completeness": 45,
-    "gdd_alignment": 25,
-    "no_regressions": 20,
-    "verification_criteria": 10
+  "requirements": {
+    "scores": {
+      "completeness": 45,
+      "gdd_alignment": 25,
+      "no_regressions": 20,
+      "verification_criteria": 10
+    },
+    "total": 100
   },
-  "total": 100,
+  "template": {
+    "scores": {
+      "api_correctness": 40,
+      "platform_constraints": 30,
+      "code_quality": 30
+    },
+    "total": 100
+  },
   "status": "pass|fail",
   "issues": [
-    {"severity": "critical|major|minor", "category": "completeness|gdd_alignment|no_regressions|verification_criteria", "description": "...", "location": "...", "deduction": N}
-  ],
-  "summary": "one sentence assessment"
-}
-```
-
-### Template Verifier Response JSON (template agent → orchestrator)
-
-```json
-{
-  "agent": "template",
-  "prompt": N,
-  "scores": {
-    "api_correctness": 40,
-    "platform_constraints": 30,
-    "code_quality": 30
-  },
-  "total": 100,
-  "status": "pass|fail",
-  "issues": [
-    {"severity": "critical|major|minor", "category": "api_correctness|platform_constraints|code_quality", "description": "...", "location": "...", "template_rule": "...", "deduction": N}
+    {"severity": "critical|major|minor", "dimension": "requirements|template", "category": "completeness|gdd_alignment|no_regressions|verification_criteria|api_correctness|platform_constraints|code_quality", "description": "...", "location": "...", "template_rule": "(template issues only) the annotation violated", "deduction": N}
   ],
   "summary": "one sentence assessment"
 }
@@ -474,17 +484,25 @@ You are a WowCube game coder. Implement exactly what the task describes.
 Return ONLY the Coder Response JSON. No markdown, no explanation outside the JSON.
 ```
 
-#### 3c. Dispatch Verifier Agents
+#### 3c. Verify — orchestrator build/trace FIRST, then ONE verifier agent
 
-After coder completes, deploy two verifier agents **sequentially** using the `cube_verifier` skill. Pass the same Verification Task JSON to each.
+Verification has two parts, in this order. The first is authoritative.
 
-**Step 1 — Requirements Agent.** Deploy an agent with the Requirements Agent prompt template from the `cube_verifier` skill. Returns a JSON with scores for: completeness (45), gdd_alignment (25), no_regressions (20), verification_criteria (10). Max 100 points.
+**Step 1 — Orchestrator's own build + trace run (AUTHORITATIVE, never skip).** Before dispatching any verifier, the orchestrator itself builds the simulator and runs the prompt's headless test harness, reading the emitted trace lines. This is what actually catches defects: a compile error, a wrong trace value, or a regression in a prior prompt's harness is ground truth, not opinion. **A prompt cannot pass on a verifier score alone — it must build and its trace must be correct.** Run the prompt's own harness plus at least one prior-prompt harness as a regression check.
 
-**Step 2 — Template Agent.** Deploy an agent with the Template Agent prompt template from the `cube_verifier` skill. Returns a JSON with scores for: api_correctness (40), platform_constraints (30), code_quality (30). Max 100 points.
+**Step 2 — ONE combined verifier agent.** After the build/trace passes, deploy a **single** agent with the Combined Verifier prompt template from the `cube_verifier` skill, passing the Verification Task JSON. It scores BOTH dimensions in one run and returns one JSON containing both score blocks:
+- requirements — completeness (45), gdd_alignment (25), no_regressions (20), verification_criteria (10) → 100
+- template — api_correctness (40), platform_constraints (30), code_quality (30) → 100
 
-**Evaluate:** Each agent scores out of 100 independently. Both must score >= 90 to pass. If either fails, pass its issues to the fix agent.
+Give the verifier the trace evidence the orchestrator already obtained (as trusted facts) so it does not re-derive them.
 
-**Pipeline rule:** If the orchestrator is confident that prompt N+1 does NOT depend on N's verification outcome (see Pipeline Model table), it MAY begin preparing N+1's task JSON while the verifiers run. But it MUST NOT dispatch N+1's coder until verification passes.
+**Evaluate:** BOTH blocks must score >= 90 to pass. If either fails, pass its issues to the fix agent.
+
+**Do NOT** dispatch a second agent to re-verify, double-check, or "confirm" the first verifier's findings. One verifier plus the orchestrator's own build/trace is the whole gate. Redundant verification passes cost tokens and do not improve outcomes.
+
+**Effort:** verification is a low/medium-effort task; reserve high/xhigh for the coder. Where the harness exposes an effort control (e.g. `agent()`'s `effort` option in a Workflow script), set the verifier to `low` or `medium`. Where it does not, keep the verifier's scope tight and hand it the build/trace evidence rather than asking it to rediscover everything.
+
+**Pipeline rule:** If the orchestrator is confident that prompt N+1 does NOT depend on N's verification outcome (see Pipeline Model table), it MAY begin preparing N+1's task JSON while the verifier runs. But it MUST NOT dispatch N+1's coder until verification passes.
 
 #### 3d. Handle Verification Result
 
