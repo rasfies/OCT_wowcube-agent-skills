@@ -38,6 +38,7 @@ from config import (
     A_MAX, ALPHA5_MASK, ALPHA5_SHIFT,
     B_MAX, BYTES_PER_RGBA,
     DEFAULT_OFFSET_BITNESS, DEFAULT_QUALITY_THRESHOLD, G_MAX,
+    HDR_OFF_BBOX,
     HDR_OFF_COMPRESSION, HDR_OFF_NUM_PIXELS, HDR_OFF_PIDX,
     HDR_OFF_PIVOT_X, HDR_OFF_PIVOT_Y, HDR_OFF_WIDTH,
     HEADER_SIZE, MEDIAN_CUT_CHANNEL_WEIGHTS,
@@ -963,6 +964,8 @@ def pack_sprite(
     atlas_y: int | None = None,
     pivot_x: float | None = None,
     pivot_y: float | None = None,
+    bw: float | None = None,
+    bh: float | None = None,
 ) -> bytes | None:
     """Pack an exported RGBA PNG into the WowCube packed format.
 
@@ -1015,12 +1018,25 @@ def pack_sprite(
             compression = (offset_bitness << 8) | symbol_bitness
             struct.pack_into('<I', header, HDR_OFF_COMPRESSION, compression)
             header[HDR_OFF_PIDX] = pidx
+        # Explicit metrics always win over a reused header. Font glyphs depend on
+        # this: OCT_label_set advances the caret by (Bw - PivotX), so a stale
+        # header silently restores a broken advance and the text lays out wrong
+        # (or right-to-left) even though the repack "succeeded".
+        if pivot_x is not None and pivot_y is not None:
+            struct.pack_into('<ff', header, HDR_OFF_PIVOT_X, pivot_x, pivot_y)
+        if bw is not None or bh is not None:
+            cbx, cby, cbw, cbh = struct.unpack_from('<ffff', header, HDR_OFF_BBOX)
+            struct.pack_into('<ffff', header, HDR_OFF_BBOX, cbx, cby,
+                             cbw if bw is None else bw,
+                             cbh if bh is None else bh)
         header = bytes(header)
     else:
         header = build_header(
             w, h, symbol_bitness, offset_bitness, pidx, flags,
             atlas_x=atlas_x, atlas_y=atlas_y,
             pivot_x=pivot_x, pivot_y=pivot_y,
+            bw=0.0 if bw is None else bw,
+            bh=0.0 if bh is None else bh,
         )
 
     # ── Vectorised pixel quantisation ──────────────────────────────────

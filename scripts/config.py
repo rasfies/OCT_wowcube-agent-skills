@@ -190,6 +190,12 @@ BMFONT_BLOCK_CHARS  = 4
 BMFONT_CHAR_SIZE    = 20
 BMFONT_FIRST_PRINTABLE = 33      # skip control codes + space
 
+# OCT_label_set (oct_scene.h) scales the HORIZONTAL caret by `zoom` but subtracts
+# the newline step from cy unscaled, so the line height must be pre-multiplied by
+# the same zoom the engine uses for non-FULLSIZE art (art is authored at half
+# physical size and drawn 2x). Fonts packed with OCT_FLAG_FULLSIZE would need 1.
+FONT_LINE_ZOOM = 2
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Miscellaneous

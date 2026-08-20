@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import shutil
 import struct
@@ -333,6 +334,21 @@ def _compute_map_skip_set(args: argparse.Namespace,
     return skip
 
 
+def _load_font_metrics(exported_dir: str) -> dict[str, dict]:
+    """Per-glyph layout metrics emitted next to the glyph PNGs by
+    pack_psd.export_font_python (one *.fontmetrics.json per font)."""
+    out: dict[str, dict] = {}
+    for mf in sorted(Path(exported_dir).glob('*.fontmetrics.json')):
+        try:
+            with open(mf, encoding='utf-8') as f:
+                out.update(json.load(f))
+        except (OSError, ValueError) as exc:
+            print(f"  [WARN] unreadable font metrics {mf.name}: {exc}")
+    if out:
+        print(f"  Font metrics: {len(out)} glyphs")
+    return out
+
+
 def _phase_pack_sprites(
     args: argparse.Namespace,
     files: list[Path],
@@ -341,7 +357,9 @@ def _phase_pack_sprites(
     map_skip_names: set[str],
     sprite_pivots: dict[str, tuple[float, float]],
     has_palette: bool,
+    font_metrics: dict[str, dict] | None = None,
 ) -> None:
+    font_metrics = font_metrics or {}
     ok = skip = err = 0
     total_orig = total_packed = 0
 
@@ -386,6 +404,16 @@ def _phase_pack_sprites(
             if name == PLACEHOLDER_SPRITE_NAME:
                 pvx, pvy = PLACEHOLDER_SPRITE_PIVOT
 
+            # Font glyphs carry real layout metrics exported from the .fnt and
+            # override the default pivot scheme entirely — the default is derived
+            # from the sprite's own geometry and is meaningless for a glyph, which
+            # must position and advance relative to a shared baseline and caret.
+            fm = font_metrics.get(name)
+            bwv = bhv = None
+            if fm is not None:
+                pvx, pvy = fm['pivot_x'], fm['pivot_y']
+                bwv, bhv = fm['bw'], fm['bh']
+
             blob = pack_sprite(
                 str(fpath), palette,
                 header_bytes=header_bytes,
@@ -393,6 +421,8 @@ def _phase_pack_sprites(
                 symbol_bitness_override=sym_override,
                 pivot_x=pvx,
                 pivot_y=pvy,
+                bw=bwv,
+                bh=bhv,
             )
             if blob is None:
                 skip += 1
@@ -525,6 +555,7 @@ def main() -> None:
     _phase_pack_sprites(
         args, files, sprite_assignments, palettes,
         map_skip_names, sprite_pivots, has_palette,
+        _load_font_metrics(args.exported_dir),
     )
 
     _phase_pack_maps(args, asset_names_set)

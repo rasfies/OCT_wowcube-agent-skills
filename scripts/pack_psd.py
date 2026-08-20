@@ -19,6 +19,7 @@ Imports the codec helpers it needs from ``pack_codec``.
 from __future__ import annotations
 
 import csv
+import json
 import math
 import os
 import re
@@ -36,7 +37,8 @@ except ImportError:
     sys.exit(1)
 
 from config import (
-    BMFONT_BLOCK_CHARS, BMFONT_BLOCK_PAGES, BMFONT_CHAR_SIZE,
+    BMFONT_BLOCK_CHARS, BMFONT_BLOCK_COMMON, BMFONT_BLOCK_PAGES,
+    BMFONT_CHAR_SIZE, FONT_LINE_ZOOM,
     BMFONT_FIRST_PRINTABLE, BMFONT_MAGIC, BMFONT_VERSION,
     DEFAULT_ASSET_NAME, DEFAULT_LAYER_MARK,
     HDR_OFF_HEIGHT, HDR_OFF_PIVOT_X, HDR_OFF_PIVOT_Y, HDR_OFF_WIDTH,
@@ -391,6 +393,8 @@ def export_font_python(fnt_path: str, exported_dir: str) -> int | None:
 
         pages: list[str] = []
         chars: list[dict] = []
+        line_height = 0
+        base = 0
 
         while True:
             block_header = f.read(5)
@@ -401,7 +405,12 @@ def export_font_python(fnt_path: str, exported_dir: str) -> int | None:
             if len(block_data) < block_size:
                 break
 
-            if block_type == BMFONT_BLOCK_PAGES:
+            if block_type == BMFONT_BLOCK_COMMON:
+                # lineHeight + base drive the '\n' step and the baseline that
+                # every glyph hangs from; without them text has no leading and
+                # tall/short glyphs float independently.
+                line_height, base = struct.unpack_from('<HH', block_data, 0)
+            elif block_type == BMFONT_BLOCK_PAGES:
                 parts = block_data.rstrip(b'\x00').split(b'\x00')
                 pages = [p.decode('ascii', errors='replace') for p in parts if p]
             elif block_type == BMFONT_BLOCK_CHARS:
@@ -430,6 +439,7 @@ def export_font_python(fnt_path: str, exported_dir: str) -> int | None:
             print(f"    WARNING: atlas not found: {atlas_path}")
 
     exported_count = 0
+    metrics: dict[str, dict] = {}
     for ch in chars:
         if ch['w'] == 0 or ch['h'] == 0 or ch['id'] < BMFONT_FIRST_PRINTABLE:
             continue
@@ -439,7 +449,30 @@ def export_font_python(fnt_path: str, exported_dir: str) -> int | None:
         glyph = atlas.crop((ch['x'], ch['y'],
                             ch['x'] + ch['w'], ch['y'] + ch['h']))
         glyph.save(os.path.join(exported_dir, f"{font_stem}_{ch['id']:05d}.png"))
+
+        # Layout metrics, mapped onto the fields OCT_label_set actually reads
+        # (oct_scene.h). The engine advances the caret by zoom*(Bw - PivotX) and
+        # draws the glyph at tm->X = -PivotX, so:
+        #   PivotX = -xoffset                 -> glyph sits xoffset right of the caret
+        #   Bw     = xadvance - xoffset       -> caret step is exactly xadvance
+        # The end-of-line caret fix-up, cx += zoom*(W - Bw), then lands on the
+        # true right edge of the last glyph, which is what makes ALIGN_CENTER and
+        # ALIGN_RIGHT centre on the real ink extent.
+        # PivotY = base - yoffset hangs every glyph from the shared baseline.
+        # Bh is the '\n' step: the engine subtracts it from cy WITHOUT the zoom it
+        # applies to cx, so it must be pre-multiplied here or lines overlap.
+        metrics[f"{font_stem}_{ch['id']:05d}"] = {
+            'pivot_x': float(-ch['xoff']),
+            'pivot_y': float(base - ch['yoff']),
+            'bw':      float(ch['xadvance'] - ch['xoff']),
+            'bh':      float(line_height * FONT_LINE_ZOOM),
+        }
         exported_count += 1
+
+    if metrics:
+        with open(os.path.join(exported_dir, f'{font_stem}.fontmetrics.json'),
+                  'w', encoding='utf-8') as mf:
+            json.dump(metrics, mf, indent=1, sort_keys=True)
 
     # Lightweight PSL for font (no side data)
     psl_path = os.path.join(exported_dir, f"{font_stem}.psl")
