@@ -56,7 +56,7 @@ Step "Checking WowCube toolchain"
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $msvcOk = $false
 if (Test-Path $vswhere) {
-    $vsPath = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+    $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
     if ($vsPath) { $msvcOk = $true }
 }
 if ($msvcOk) {
@@ -134,7 +134,7 @@ Write-Host "until you open a NEW shell. Re-run this script in a new terminal to 
 $stillMissing = @($TOOLS | Where-Object { -not (Have $_.Name) })
 $msvcNow = $msvcOk
 if ($needMsvc -and (Test-Path $vswhere)) {
-    $vsPath2 = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+    $vsPath2 = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
     if ($vsPath2) { $msvcNow = $true }
 }
 if ($stillMissing.Count -eq 0 -and ($msvcNow -or $SkipMsvc)) { exit 0 }

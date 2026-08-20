@@ -83,8 +83,18 @@ $oct = Join-Path $AppDir "$app.oct"
 if (Test-Path $oct) { Remove-Item $oct -Force }
 
 Step "Packing .oct (launching simulator to assemble the package)"
-$p = Start-Process -FilePath $exe -PassThru
-Start-Sleep -Seconds 5
+# The sim resolves APP_DIR (compiled in as a path relative to bin\) against its
+# working directory, so it MUST launch with the working dir set to bin\ -- else
+# it can't find assets and writes the .oct to the wrong place (or not at all).
+$binDir = Split-Path -Parent $exe
+$p = Start-Process -FilePath $exe -WorkingDirectory $binDir -PassThru
+# It assembles the .oct early in init (after sound conversion). Poll for it
+# rather than guessing a fixed delay -- cold ffmpeg sound conversion can take
+# several seconds the first time.
+for ($i = 0; $i -lt 30; $i++) {
+    Start-Sleep -Seconds 1
+    if (Test-Path $oct) { break }
+}
 if (-not $p.HasExited) { $p | Stop-Process -Force }
 
 if (-not (Test-Path $oct)) {
