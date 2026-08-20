@@ -12,13 +12,20 @@ A knowledge base and skill set for LLM-powered coding agents (Kilo Code, Claude 
 │   │   └── SKILL.md
 │   ├── technical_prompter/       # Stage 2 component: GDD → prompts + asset manifest
 │   │   └── SKILL.md
-│   └── cube_asset-builder/       # Stage 3 component: manifest → packed assets + _ids.h
+│   ├── cube_asset-builder/       # Stage 3 component: manifest → beta container + _ids.h
+│   │   └── SKILL.md
+│   ├── wowcube-boilerplate/      # Infra gate + Stage 5: scaffold, sim build, device .oct
+│   │   └── SKILL.md
+│   └── cube_verifier/            # Stage 4 component: Requirements + Template verification agents
 │       └── SKILL.md
 ├── templates/
-│   ├── app_ai_template.h         # OctaviOS API reference template
-│   └── app_test_ids.h            # Example sprite/asset ID definitions
+│   └── app_ai_template/          # Template app cloned into app_<game>/ for each project
+│       ├── src/app_ai_template.h        # OctaviOS API reference template
+│       ├── src/app_ai_template_ids.h    # Asset ID header (BMP enum pattern)
+│       ├── art/                         # Template PSD/fonts/icon
+│       └── sound/                       # Template placeholder sounds
 ├── src/                          # Example source files
-├── context/                      # JSON context files for orchestrator (per-game state)
+├── context/                      # Created at runtime: JSON context files for the orchestrator (per-game state)
 └── plans/                        # Output directory for generated game plans
 ```
 
@@ -29,16 +36,18 @@ A knowledge base and skill set for LLM-powered coding agents (Kilo Code, Claude 
 | `skills/cube_orchestrator/SKILL.md` | **Master controller and single entry point** — routes every stage and manages all sub-skills and subagents |
 | `skills/cube_game-designer/SKILL.md` | Stage 1 component — transforms a user's game idea into a structured design document (GDD) |
 | `skills/technical_prompter/SKILL.md` | Stage 2 component — converts a GDD into step-by-step implementation prompts plus the asset manifest |
-| `skills/cube_asset-builder/SKILL.md` | Stage 3 component — turns the asset manifest into packed sprites/sounds and `_ids.h` |
+| `skills/cube_asset-builder/SKILL.md` | Stage 3 component — turns the asset manifest into the packed beta container (`index.bin`, `art/packed/`, `sound/assets/`) and `_ids.h` |
 | `skills/cube_video-builder/SKILL.md` | Video mode component — slices a video into the reference quad-frame layout and rebuilds `app_video` end-to-end to a verified `.oct` |
+| `skills/wowcube-boilerplate/SKILL.md` | Infra gate + Stage 5 component — scaffolds `app_<game>/`, verifies the simulator build, and produces the device-loadable `.oct` |
+| `skills/cube_verifier/SKILL.md` | Stage 4 component — the single combined verification agent that scores a coder agent's implementation on both the Requirements and Template dimensions |
 | `scripts/video_to_app.py` | Deterministic video pipeline: slice (20 fps, 121×121 quads) → `art/exported/` → patch frame count in source → pack |
-| `templates/app_ai_template.h` | Annotated OctaviOS API reference — the authoritative guide for all WowCube C/C++ code |
-| `templates/app_ai_template_ids.h` | Asset ID header (BMP enum pattern) |
+| `templates/app_ai_template/src/app_ai_template.h` | Annotated OctaviOS API reference — the authoritative guide for all WowCube C/C++ code |
+| `templates/app_ai_template/src/app_ai_template_ids.h` | Asset ID header (BMP enum pattern) |
 | `src/app_structure_example.h` | Clean project skeleton for new games |
 
 ## 🎮 Available Skills
 
-**`cube_orchestrator` is the single entry point.** For any WowCube game request — at any stage — the user invokes the orchestrator. It detects which pipeline stage the project is in and drives the right component skill or subagents itself, pausing for user approval at every stage boundary. The other three skills are components the orchestrator manages, not user-facing entry points.
+**`cube_orchestrator` is the single entry point.** For any WowCube game request — at any stage — the user invokes the orchestrator. It detects which pipeline stage the project is in and drives the right component skill or subagents itself, pausing for user approval at every stage boundary. The other six skills are components the orchestrator manages, not user-facing entry points.
 
 ### Cube Orchestrator (`cube_orchestrator`) — master controller
 
@@ -47,8 +56,9 @@ The entry point and master controller of the entire pipeline. On every entry it 
 1. No GDD → drives **Stage 1** (`cube_game-designer`)
 2. GDD but no prompts/manifest → drives **Stage 2** (`technical_prompter`)
 3. Prompts/manifest but no packed assets → drives **Stage 3** (`cube_asset-builder`)
-4. All inputs present, prompts unimplemented → runs **Stage 4**: deploys coder, verifier, and fixer subagents for each prompt
-5. All prompts implemented, no verified device `.oct` → drives **Stage 5** (`wowcube-boilerplate`): builds and verifies the cube-loadable package
+4. Assets packed but `app_<game>/` isn't scaffolded/building → runs the **infra gate** (`wowcube-boilerplate`)
+5. All inputs present, prompts unimplemented → runs **Stage 4**: deploys coder subagents plus `cube_verifier`'s Requirements/Template agents and a fixer subagent for each prompt
+6. All prompts implemented, no verified device `.oct` → drives **Stage 5** (`wowcube-boilerplate`): builds and verifies the cube-loadable package
 
 Before stage detection it runs **mode detection**: Build mode (the pipeline above), Mod mode (minimal changes to a working game), or **Video mode** — "нарезать видео на кадры" / "собери видео для куба" routes straight to `cube_video-builder`, which slices the video into `frames_quad_20fps_121_<name>/` (exact reference structure and naming — critical for the build), rebuilds `app_video`'s assets, patches the frame count in the source, and runs the device build to a verified `app_video.oct`.
 
@@ -64,11 +74,19 @@ Component invoked by the orchestrator. Reads the GDD and decomposes it into the 
 
 ### Stage 3 — Asset Builder (`cube_asset-builder`)
 
-Component invoked by the orchestrator. Turns the validated asset manifest into placeholder PNGs and MP3s, pauses for user review, then packs them into `assets/packed/`, `assets/mp3/`, and `src/app_<game>_ids.h`.
+Component invoked by the orchestrator. Turns the validated asset manifest into AI-generated PNGs plus synthesized WAVs encoded to beta mp3, pauses for user review, then packs them into the beta container — `app_<game>/index.bin`, `art/packed/*.raw`+`*.pal`, `sound/assets/*.mp3` — and `src/app_<game>_ids.h`.
+
+### Infra Gate — Boilerplate (`wowcube-boilerplate`)
+
+Component invoked by the orchestrator before Stage 4. Scaffolds `app_<game>/` from `templates/app_ai_template/`, packs the assets, and verifies the simulator builds and launches — before any game code exists.
+
+### Stage 4 — Implementation + Verifier (`cube_verifier`)
+
+The orchestrator deploys a coder subagent per prompt, then `cube_verifier`'s two agents: a Requirements Agent (completeness, GDD alignment, regressions) and a Template Agent (API correctness against `templates/app_ai_template/src/app_ai_template.h`), each scored out of 100. Both must score ≥ 90 or the orchestrator's fixer agent reworks the code (up to 5 attempts).
 
 ### Stage 5 — Device Package (`wowcube-boilerplate`)
 
-Component invoked by the orchestrator. Also provides the **infrastructure gate** before Stage 4 (scaffolds `app_<game>/`, verifies the simulator builds and launches). At completion it runs the mandatory device build (`build_device.ps1`): compiles the ARM target and verifies the cube-loadable `app_<game>/app_<game>.oct` actually embeds the ARM code — a passing simulator build alone is **not** shippable.
+Component invoked by the orchestrator. At completion it runs the mandatory device build (`build_device.ps1`): compiles the ARM target and verifies the cube-loadable `app_<game>/app_<game>.oct` actually embeds the ARM code — a passing simulator build alone is **not** shippable.
 
 ## 🤖 How to Use
 
@@ -76,7 +94,7 @@ Component invoked by the orchestrator. Also provides the **infrastructure gate**
 
 > "I want to make a WowCube game where the player catches falling stars by twisting the cube. Stars appear on random faces and fall toward the bottom plane. The player twists to move a basket between faces to catch them."
 
-The **Cube Orchestrator** runs stage detection, sees there is no GDD yet, and drives **Stage 1** (Game Designer) to interview you and produce the GDD. After you approve it at the stage checkpoint, the orchestrator drives **Stage 2** (Technical Prompter) for prompts + asset manifest, then **Stage 3** (Asset Builder) for placeholder assets, then **Stage 4** (coder/verifier/fixer subagents) to implement the prompts one at a time (tested in the simulator), and finally **Stage 5** (Device Package) to build and verify the cube-loadable `.oct`.
+The **Cube Orchestrator** runs stage detection, sees there is no GDD yet, and drives **Stage 1** (Game Designer) to interview you and produce the GDD. After you approve it at the stage checkpoint, the orchestrator drives **Stage 2** (Technical Prompter) for prompts + asset manifest, then **Stage 3** (Asset Builder) for AI-generated art and sound, the **infra gate** (Boilerplate) to scaffold `app_<game>/` and verify the simulator, then **Stage 4** (coder/verifier/fixer subagents) to implement the prompts one at a time (tested in the simulator), and finally **Stage 5** (Device Package) to build and verify the cube-loadable `.oct`.
 
 ### Resuming
 
@@ -100,7 +118,7 @@ The orchestrator re-runs stage detection against `plans/`, `assets/`, and `conte
 | Architecture | Single `.h` file, header-only, globals via `TL` macro |
 | Object model | `appObject_t` extends `octSprite_t`; pool in `gObjects[]` |
 
-For the full API reference, see `templates/app_ai_template.h`.
+For the full API reference, see `templates/app_ai_template/src/app_ai_template.h`.
 
 ---
 
